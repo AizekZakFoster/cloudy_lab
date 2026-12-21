@@ -5,21 +5,21 @@ on:
   pull_request:
 
 env:
-  IMAGE: ghcr.io/${{ github.repository }}/notes-app   # имя репозитория должно быть в нижнем регистре
-
-defaults:
-  run:
-    working-directory: notes-app
+  # имя образа в реестре должно быть в нижнем регистре
+  IMAGE: ghcr.io/aizekzakfoster/cloudy_lab/notes-app
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: notes-app
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: pip                                   # кэш зависимостей pip
+          cache: pip
           cache-dependency-path: notes-app/requirements.txt
       - run: pip install -r requirements.txt pytest flake8
       - run: flake8 app.py tests --max-line-length 100
@@ -31,31 +31,44 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      tag: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@v3
+      - name: Сборка образа (локально, без публикации)
+        uses: docker/build-push-action@v6
         with:
           context: notes-app
-          push: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
+          load: true
+          push: false
           tags: ${{ env.IMAGE }}:${{ github.sha }}
           build-args: COMMIT_SHA=${{ github.sha }}
-      - name: Сканирование образа (Trivy), блокировка при CRITICAL
-        uses: aquasecurity/trivy-action@0.28.0
+      - name: Сканирование образа Trivy (блокировка при CRITICAL)
+        uses: aquasecurity/trivy-action@0.35.0
         with:
           image-ref: ${{ env.IMAGE }}:${{ github.sha }}
           severity: CRITICAL
           exit-code: '1'
           ignore-unfixed: true
+      - name: Вход в реестр GHCR
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Публикация образа с тегом коммита
+        if: github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: notes-app
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          build-args: COMMIT_SHA=${{ github.sha }}
 
-  deploy-staging:                      # на каждый Pull Request
-    if: github.event_name == 'pull_request'
+  # Стадии выкатки включаются переменной репозитория DEPLOY_ENABLED=true
+  # (Settings -> Secrets and variables -> Actions -> Variables) и требуют секрет KUBE_CONFIG
+  deploy-staging:
+    if: github.event_name == 'pull_request' && vars.DEPLOY_ENABLED == 'true'
     needs: build
     runs-on: ubuntu-latest
     environment: staging
@@ -72,8 +85,8 @@ jobs:
         if: failure()
         run: kubectl -n notes-staging rollout undo deployment/notes-app
 
-  deploy:                              # только из main, с ручным подтверждением окружения production
-    if: github.ref == 'refs/heads/main'
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     needs: build
     runs-on: ubuntu-latest
     environment: production
