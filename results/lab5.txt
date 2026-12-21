@@ -1,0 +1,83 @@
+$ docker build -q --network host --build-arg BASE=lab-base:3.12 -t notes-app:1.0 .
+sha256:348ca96db22ee5debe438f5b7f60125d691e874551b2e94199988c4ef5972356
+$ docker images notes-app
+IMAGE           ID             DISK USAGE   CONTENT SIZE   EXTRA
+notes-app:1.0   348ca96db22e        275MB         71.7MB        
+$ docker history notes-app:1.0 --format '{{.Size}}\t{{.CreatedBy}}' | cut -c1-90 | head -10
+0B	CMD ["gunicorn" "-b" "0.0.0.0:8000" "app:app…
+0B	HEALTHCHECK &{["CMD-SHELL" "python -c \"impo…
+0B	EXPOSE [8000/tcp]
+0B	USER appuser
+69.6kB	RUN |1 APP_VERSION=1 /bin/sh -c useradd -m a…
+12.3kB	COPY app.py . # buildkit
+15.5MB	RUN |1 APP_VERSION=1 /bin/sh -c pip install …
+12.3kB	COPY requirements.txt . # buildkit
+8.19kB	WORKDIR /app
+0B	ENV APP_VERSION=1
+$ docker compose --progress quiet up -d --no-build
+$ curl -s http://localhost:8000/health
+{"status":"ok","version":"1"}
+$ curl -s -X POST http://localhost:8000/notes -H 'Content-Type: application/json' -d '{"title":"Из контейнера","body":"работает"}'
+{"id":1}
+$ curl -s http://localhost:8000/notes
+[{"body":"\u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442","id":1,"title":"\u0418\u0437 \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430"}]
+$ docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+SERVICE   STATUS
+app       Up 20 seconds (healthy)
+db        Up 26 seconds (healthy)
+$ docker compose --progress quiet down
+$ docker compose --progress quiet up -d --no-build
+$ curl -s http://localhost:8000/notes
+[{"body":"\u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442","id":1,"title":"\u0418\u0437 \u043a\u043e\u043d\u0442\u0435\u0439\u043d\u0435\u0440\u0430"}]
+$ docker compose --progress quiet down -v
+$ docker compose --progress quiet up -d --no-build
+$ curl -s http://localhost:8000/notes
+[]
+$ docker compose --progress quiet stop db
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/notes
+500
+$ curl -s -w ' %{http_code}\n' http://localhost:8000/health
+{"status":"ok","version":"1"}
+ 200
+$ docker compose --progress quiet down -v
+$ docker run -d --name notes --memory 128m --cpus 0.5 -p 8000:8000 notes-app:1.0
+8760281618bedaa5a7ffddca1a735b0747133eb4148f8757691c39671591a157
+$ docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' notes
+NAME      CPU %     MEM USAGE / LIMIT
+notes     0.01%     30.15MiB / 128MiB
+$ docker inspect notes --format 'Memory={{.HostConfig.Memory}} NanoCpus={{.HostConfig.NanoCpus}} health={{.State.Health.Status}}'
+Memory=134217728 NanoCpus=500000000 health=healthy
+$ docker exec notes id
+uid=1000(appuser) gid=1000(appuser) groups=1000(appuser)
+$ docker history --no-trunc notes-app:1.0 | grep -c '476589ffb7d64b0e01'
+0
+$ docker image inspect notes-app:1.0 --format '{{.Config.Env}}'
+[LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PIP_CERT=/etc/ssl/certs/ca-certificates.crt PIP_BREAK_SYSTEM_PACKAGES=1 APP_VERSION=1]
+$ docker rm -f notes
+notes
+$ docker tag notes-app:1.0 localhost:5000/alibek/notes-app:1.0
+$ docker push -q localhost:5000/alibek/notes-app:1.0
+localhost:5000/alibek/notes-app:1.0
+$ docker rmi localhost:5000/alibek/notes-app:1.0 >/dev/null && docker pull -q localhost:5000/alibek/notes-app:1.0
+localhost:5000/alibek/notes-app:1.0
+$ docker build -q --network host --build-arg BASE=lab-base:3.12 -f Dockerfile.multistage -t notes-app:multi .
+sha256:fb2926f27012c8d2463a58734c5be3943af519b240d1dc8e3921a48ee3ea1783
+$ docker images --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPO|notes-app:|lab-base'
+REPOSITORY:TAG                        SIZE
+notes-app:multi                       275MB
+notes-app:1.0                         275MB
+localhost:5000/alibek/notes-app:1.0   275MB
+lab-base:3.12                         254MB
+# (г) nginx как обратный прокси
+$ curl -i http://localhost:8088/health
+HTTP/1.1 200 OK
+Server: nginx/1.24.0 (Ubuntu)
+{"status":"ok","version":"1"}
+# (в) проверка зависимостей: pip-audit
+$ pip-audit -r requirements.txt   (flask==3.0.3)
+----- ------- --------------- ------------
+Found 2 known vulnerabilities in 1 package
+Name  Version ID              Fix Versions
+flask 3.0.3   PYSEC-2026-2151 3.1.3
+$ pip-audit -r requirements.txt   (после обновления до flask==3.1.3)
+No known vulnerabilities found

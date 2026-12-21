@@ -1,0 +1,56 @@
+$ dd if=/dev/zero of=disk.img bs=1M count=700 status=none
+$ lsblk /dev/loop0
+NAME  MAJ:MIN RM  SIZE RO TYPE MOUNTPOINTS
+loop0   7:0    0  700M  0 loop 
+$ /home/claude/repo/lab2-block-file/mount_data.sh /dev/loop0 /data
+ФС не найдена, создаю ext4 на /dev/loop0
+смонтировано в /data
+$ /home/claude/repo/lab2-block-file/mount_data.sh /dev/loop0 /data
+на /dev/loop0 уже есть ext4, форматирование пропущено
+/data уже смонтирован
+$ df -h /data
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/loop0      672M   24K  623M   1% /data
+$ blkid /dev/loop0
+/dev/loop0: UUID="9d9290d3-0f18-4253-a5d3-084f557e1f04" BLOCK_SIZE="4096" TYPE="ext4"
+$ grep /data /etc/fstab
+UUID=9d9290d3-0f18-4253-a5d3-084f557e1f04 /data ext4 defaults,nofail 0 2
+$ umount /data && mount -a && df -h /data
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/loop0      672M   24K  623M   1% /data
+$ dd if=/dev/zero of=/data/test.bin bs=1M count=512 oflag=direct
+512+0 records in
+512+0 records out
+536870912 bytes (537 MB, 512 MiB) copied, 0.177574 s, 3.0 GB/s
+$ rm /data/test.bin
+$ fio --name=rand --directory=/data --rw=randrw --bs=4k --size=256m --runtime=30 --time_based --ioengine=libaio --iodepth=16 --direct=1 | grep -E 'read:|write:| bw|lat .*avg'
+  read: IOPS=77.9k, BW=304MiB/s (319MB/s)(9160MiB/30097msec)
+    slat (nsec): min=477, max=1874.7k, avg=898.24, stdev=3445.84
+    clat (nsec): min=202, max=222250k, avg=95733.48, stdev=622130.47
+     lat (usec): min=2, max=222251, avg=96.63, stdev=622.14
+   bw (  KiB/s): min=182064, max=399336, per=100.00%, avg=312645.47, stdev=48408.14, samples=60
+  write: IOPS=77.9k, BW=304MiB/s (319MB/s)(9154MiB/30097msec); 0 zone resets
+    slat (nsec): min=528, max=2829.2k, avg=991.43, stdev=4432.98
+    clat (usec): min=14, max=222271, avg=107.28, stdev=607.14
+     lat (usec): min=17, max=222272, avg=108.27, stdev=607.16
+   bw (  KiB/s): min=183632, max=400704, per=100.00%, avg=312462.13, stdev=48045.97, samples=60
+   READ: bw=304MiB/s (319MB/s), 304MiB/s-304MiB/s (319MB/s-319MB/s), io=9160MiB (9605MB), run=30097-30097msec
+  WRITE: bw=304MiB/s (319MB/s), 304MiB/s-304MiB/s (319MB/s-319MB/s), io=9154MiB (9599MB), run=30097-30097msec
+$ rm /data/rand.0.0
+$ echo 'важные данные' > /data/important.txt && sync
+$ fsfreeze -f /data && cp --sparse=always disk.img snap.img; fsfreeze -u /data
+$ rm /data/important.txt && ls /data
+lost+found
+$ cp --sparse=always snap.img restore.img
+$ mount -o nouuid /dev/loop1 /restore 2>/dev/null || mount /dev/loop1 /restore
+$ cat /restore/important.txt
+важные данные
+$ umount /restore
+$ truncate -s 1000M disk.img && losetup -c /dev/loop0 && resize2fs /dev/loop0 && df -h /data
+resize2fs 1.47.0 (5-Feb-2023)
+resize2fs: Permission denied to resize filesystem
+Filesystem at /dev/loop0 is mounted on /data; on-line resizing required
+old_desc_blocks = 1, new_desc_blocks = 1
+$ umount /data
+$ for i in 1 2 3 4 5 6 7 8 9; do /home/claude/repo/lab2-block-file/snapshot_rotate.sh snap.img snaps; done; ls snaps | wc -l
+7

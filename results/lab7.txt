@@ -1,0 +1,135 @@
+# Подготовка: ServiceAccount для CI
+$ /tmp/k3s kubectl apply -f /home/claude/repo/lab7-cicd/ci-rbac.yaml
+serviceaccount/ci-deployer unchanged
+role.rbac.authorization.k8s.io/ci-deployer unchanged
+rolebinding.rbac.authorization.k8s.io/ci-deployer unchanged
+kubeconfig для KUBE_CONFIG: base64 -w0 -> 2620 символов (токен в отчёт не включён)
+  kubectl auth can-i get deployments -n notes -> yes
+  kubectl auth can-i patch deployments -n notes -> yes
+  kubectl auth can-i delete pods -n notes -> no
+  kubectl auth can-i get secrets -n notes -> no
+  kubectl auth can-i get pods -n kube-system -> no
+  kubectl auth can-i create deployments -n default -> no
+# Кэш pip: холодная и тёплая установка зависимостей
+  без кэша: 4.402 с
+  с кэшем:  3.576 с
+# Сценарий A (шаг 2): Pull Request с намеренно сломанным тестом
+== коммит 84947f4, событие pull_request
+::group:: test
+=================================== FAILURES ===================================
+E       AssertionError: assert 'ok' == 'broken'
+E         
+E         - broken
+E         + ok
+=========================== short test summary info ============================
+FAILED tests/test_app.py::test_health - AssertionError: assert 'ok' == 'broken'
+1 failed, 2 passed in 0.16s
+::endgroup:: test: rc=1, 0.6 с
+== test: FAILED -> build и deploy пропущены (needs: test)
+# Исправление теста и зелёный Pull Request
+== коммит 1fbf646, событие pull_request
+::group:: test
+3 passed in 0.14s
+::endgroup:: test: rc=0, 0.6 с
+== событие pull_request: build/deploy в main не выполняются (staging-выкатка задана в ci-cd.yml)
+# Сценарий B (шаг 3): слияние в main, полный проход
+== коммит 023bda4, событие push
+::group:: test
+3 passed in 0.12s
+::endgroup:: test: rc=0, 0.5 с
+::group:: build
+образ localhost:5000/notes-app:023bda4 опубликован
+::endgroup:: build: rc=0, 6.3 с
+::group:: scan
+No known vulnerabilities found
+::endgroup:: scan: rc=0, 8.8 с
+::group:: deploy
+::endgroup:: deploy: rc=0, 20.0 с
+$ kubectl -n notes get deployment notes-app -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+172.17.0.1:5000/notes-app:023bda4
+$ kubectl -n notes rollout history deployment/notes-app | tail -5
+4         <none>
+5         <none>
+6         <none>
+7         <none>
+
+$ curl -H 'Host: notes.lab.local' http://127.0.0.1/health
+{"commit":"023bda46f9bda4167ebda0e1f4a89949d908a846","service":"notes","status":"ok","version":"1"}
+* 023bda4 feat: поле service в /health
+*   628a43d Merge PR #1
+|\  
+| * 1fbf646 Revert "test: ожидаемый ответ изменён"
+| * 84947f4 test: ожидаемый ответ изменён
+|/  
+* 6e088ea initial: app + tests
+# Сценарий C (шаг 4): коммит, ломающий readiness-пробу (gunicorn слушает порт 9999, тесты проходят)
+== коммит fd9734a, событие push
+::group:: test
+3 passed in 0.13s
+::endgroup:: test: rc=0, 0.5 с
+::group:: build
+образ localhost:5000/notes-app:fd9734a опубликован
+::endgroup:: build: rc=0, 4.3 с
+::group:: scan
+No known vulnerabilities found
+::endgroup:: scan: rc=0, 7.7 с
+::group:: deploy
+deployment.apps/notes-app image updated
+Waiting for deployment "notes-app" rollout to finish: 1 out of 3 new replicas have been updated...
+error: timed out waiting for the condition
+::endgroup:: deploy: rc=1, 60.5 с
+== deploy: FAILED -> запускается шаг отката (if: failure())
+::group:: rollback
+deployment.apps/notes-app rolled back
+deployment "notes-app" successfully rolled out
+::endgroup:: rollback: rc=0, 0.5 с
+  запросы пользователей во время неудачной выкатки и отката: {'200': 250} всего 250
+$ kubectl -n notes get deployment notes-app -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+172.17.0.1:5000/notes-app:023bda4
+$ kubectl -n notes get pods -l app=notes-app --no-headers | awk '{print $1,$2,$3}'
+notes-app-5dff7c7cfc-lkxt9 1/1 Running
+notes-app-5dff7c7cfc-qfqt5 1/1 Running
+notes-app-5dff7c7cfc-sjglw 1/1 Running
+notes-app-5f57b9d8b5-8qqwc 0/1 Completed
+$ kubectl -n notes rollout history deployment/notes-app | tail -4
+6         <none>
+8         <none>
+9         <none>
+
+$ curl /health после отката
+{"commit":"023bda46f9bda4167ebda0e1f4a89949d908a846","service":"notes","status":"ok","version":"1"}
+# (г) Helm
+$ /opt/mm/bin/helm lint /home/claude/repo/lab7-cicd/chart/notes-app
+==> Linting /home/claude/repo/lab7-cicd/chart/notes-app
+[INFO] Chart.yaml: icon is recommended
+
+1 chart(s) linted, 0 chart(s) failed
+$ /opt/mm/bin/helm template demo /home/claude/repo/lab7-cicd/chart/notes-app --set replicaCount=2 | grep -E 'kind:|image:|replicas:'
+kind: Service
+kind: Deployment
+  replicas: 2
+          image: "172.17.0.1:5000/notes-app:2.0"
+$ /opt/mm/bin/helm install demo /home/claude/repo/lab7-cicd/chart/notes-app -n notes-helm --set replicaCount=2 --wait --timeout 120s
+NAME: demo
+LAST DEPLOYED: Sat Dec 19 17:28:09 2026
+NAMESPACE: notes-helm
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+TEST SUITE: None
+$ /opt/mm/bin/helm list -n notes-helm
+NAME	NAMESPACE 	REVISION	UPDATED                                	STATUS  	CHART          	APP VERSION
+demo	notes-helm	1       	2026-12-19 17:28:09.088705809 +0000 UTC	deployed	notes-app-0.1.0	2.0        
+$ /tmp/k3s kubectl -n notes-helm get pods --no-headers | awk '{print $1,$2,$3}'
+demo-678bfc46b4-72zkn 1/1 Running
+demo-678bfc46b4-wf47z 1/1 Running
+$ /opt/mm/bin/helm upgrade demo /home/claude/repo/lab7-cicd/chart/notes-app -n notes-helm --set replicaCount=3 --set image.tag=1.0 --wait --timeout 120s | head -3
+Release "demo" has been upgraded. Happy Helming!
+NAME: demo
+LAST DEPLOYED: Sat Dec 19 17:28:17 2026
+$ /opt/mm/bin/helm history demo -n notes-helm | cut -c1-120
+REVISION	UPDATED                 	STATUS    	CHART          	APP VERSION	DESCRIPTION     
+1       	Sat Dec 19 17:28:09 2026	superseded	notes-app-0.1.0	2.0        	Install complete
+2       	Sat Dec 19 17:28:17 2026	deployed  	notes-app-0.1.0	2.0        	Upgrade complete
+$ /opt/mm/bin/helm uninstall demo -n notes-helm
+release "demo" uninstalled

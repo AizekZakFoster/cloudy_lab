@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: notes-app, namespace: notes-final}
+spec:
+  replicas: 3
+  strategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector: {matchLabels: {app: notes-app}}
+  template:
+    metadata: {labels: {app: notes-app}}
+    spec:
+      enableServiceLinks: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway      # иначе при потере зоны реплика остаётся Pending
+          labelSelector: {matchLabels: {app: notes-app}}
+      containers:
+        - name: app
+          image: 172.17.0.1:5000/notes-final:1.0
+          ports: [{containerPort: 8000}]
+          envFrom:
+            - configMapRef: {name: app-config}
+            - secretRef: {name: app-secret}
+          lifecycle:
+            preStop: {exec: {command: ["sleep", "5"]}}
+          readinessProbe:                       # недоступная БД -> Pod временно выводится из балансировки
+            httpGet: {path: /ready, port: 8000}
+            periodSeconds: 3
+            failureThreshold: 2
+          livenessProbe:                        # перезапуск только если завис сам процесс
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: notes-app, namespace: notes-final}
+spec:
+  selector: {app: notes-app}
+  ports: [{port: 80, targetPort: 8000}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: notes-app, namespace: notes-final}
+spec:
+  minAvailable: 2
+  selector: {matchLabels: {app: notes-app}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: notes-app, namespace: notes-final}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: notes-app}
+  minReplicas: 3
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 50}}
+  behavior:
+    scaleDown: {stabilizationWindowSeconds: 60}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: notes, namespace: notes-final}
+spec:
+  rules:
+    - host: notes.lab.local
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: notes-app, port: {number: 80}}}}

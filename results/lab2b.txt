@@ -1,0 +1,14 @@
+$ df -h /data
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/loop0      672M   28K  623M   1% /data
+$ umount /data
+$ truncate -s 1000M disk.img && losetup -c /dev/loop0 && e2fsck -fp /dev/loop0 && resize2fs /dev/loop0
+/dev/loop0: 12/44832 files (0.0% non-contiguous), 7273/179200 blocks
+resize2fs 1.47.0 (5-Feb-2023)
+Resizing the filesystem on /dev/loop0 to 256000 (4k) blocks.
+The filesystem on /dev/loop0 is now 256000 (4k) blocks long.
+
+$ mount /dev/loop0 /data && df -h /data && cat /data/important.txt
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/loop0      968M   28K  902M   1% /data
+важные данные

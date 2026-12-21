@@ -1,0 +1,39 @@
+services:
+  db:
+    image: ${PG_IMAGE:-postgres:16}
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?задайте DB_PASSWORD в .env}
+      POSTGRES_DB: notes
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U app -d notes']
+      interval: 5s
+      retries: 10
+  app:
+    build:
+      context: .
+      args:
+        BASE: ${BASE:-python:3.12-slim}
+    ports:
+      - '8000:8000'
+    environment:
+      DB_HOST: db
+      DB_NAME: notes
+      DB_USER: app
+      DB_PASSWORD: ${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+  nginx:
+    image: ${NGINX_IMAGE:-nginx:1.27}
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - '8088:8088'
+    depends_on:
+      - app
+volumes:
+  pgdata:

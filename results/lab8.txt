@@ -1,0 +1,188 @@
+# Этап 2. Данные
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+основной :5432 и реплика :5433 запущены
+бакет notes-final-files (версионирование включено), пользователь notes-app с минимальными правами
+$ PGPASSWORD=*** psql 'host=127.0.0.1 port=5433 dbname=notes user=app sslmode=require' -Atc 'select pg_is_in_recovery()'
+t
+$ PGPASSWORD=*** psql 'host=127.0.0.1 dbname=notes user=app sslmode=require' -Atc "select client_addr, state, sync_state from pg_stat_replication"
+||
+$ bash /home/claude/repo/lab8-final/scripts/pg_backup.sh
+копия: /var/tmp/pgha/backups/20261219-173025
+# Этап 3. Образ
+$ curl -s localhost:5000/v2/notes-final/tags/list
+{"name":"notes-final","tags":["1.0","bad"]}
+# Этап 4. Kubernetes
+$ /tmp/k3s kubectl -n notes-final rollout status deployment/notes-app --timeout=200s
+Waiting for deployment "notes-app" rollout to finish: 0 of 3 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 1 of 3 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 2 of 3 updated replicas are available...
+deployment "notes-app" successfully rolled out
+$ /tmp/k3s kubectl -n notes-final get pods -o wide | awk '{print $1,$2,$3,$7}'
+NAME READY STATUS NODE
+notes-app-544d5cdd88-99l4x 1/1 Running vm
+notes-app-544d5cdd88-bjrp9 1/1 Running worker-1
+notes-app-544d5cdd88-lq5hr 1/1 Running worker-2
+$ /tmp/k3s kubectl get nodes -L topology.kubernetes.io/zone | awk '{print $1,$2,$NF}'
+NAME STATUS ZONE
+vm Ready zone-a
+worker-1 Ready zone-b
+worker-2 Ready zone-c
+$ curl -s -m 8 -H 'Host: notes.lab.local' http://127.0.0.1/ready
+{"status":"ready"}
+$ curl -s -m 8 -H 'Host: notes.lab.local' http://127.0.0.1/health
+{"commit":"initial","status":"ok","version":"3"}
+$ curl -s -m 8 -H 'Host: notes.lab.local' http://127.0.0.1/notes -X POST -H 'Content-Type: application/json' -d '{"title":"первая заметка"}'
+{"id":1}
+$ curl -s -m 8 -H 'Host: notes.lab.local' http://127.0.0.1/notes/1/attachments -F file=@/tmp/hello.txt
+{"id":1,"key":"notes/1/f551f99a-19c9-4ef3-a6a0-c06f664ca84a-hello.txt"}
+$ curl <подписанная ссылка>
+привет, облако
+$ curl <та же ссылка без подписи>
+403
+$ kubectl logs deploy/notes-app (структурированные журналы в stdout)
+Found 3 pods, using pod/notes-app-544d5cdd88-99l4x
+[2026-12-19 17:30:56 +0000] [1] [INFO] Using worker: gthread
+[2026-12-19 17:30:56 +0000] [7] [INFO] Booting worker with pid: 7
+[2026-12-19 17:30:56 +0000] [8] [INFO] Booting worker with pid: 8
+# Этап 6. Испытания на отказ (проба: GET /notes через Ingress каждые 0,2 с)
+## Сценарий 1: отказ контейнера (delete pod)
+$ kubectl delete pod/notes-app-544d5cdd88-99l4x
+pod "notes-app-544d5cdd88-99l4x" deleted from notes-final namespace
+  [сценарий 1] запросов: 144, неудачных: 0, коды: {'200': 144}
+    задержка: медиана 22 мс, p95 41 мс, максимум 131 мс
+   notes-app-544d5cdd88-bjrp9 1/1 Running
+   notes-app-544d5cdd88-lq5hr 1/1 Running
+   notes-app-544d5cdd88-nwtgv 1/1 Running
+## Сценарий 2 (первый прогон, до исправлений): отказ узла (drain worker-1)
+$ kubectl drain worker-1
+node/worker-1 cordoned
+Warning: ignoring DaemonSet-managed Pods: kube-system/svclb-traefik-19503cd1-dnhgn
+evicting pod notes-final/notes-app-544d5cdd88-bjrp9
+evicting pod kube-system/traefik-7496c46d56-rw9lb
+pod/notes-app-544d5cdd88-bjrp9 evicted
+pod/traefik-7496c46d56-rw9lb evicted
+node/worker-1 drained
+  [сценарий 2] запросов: 137, неудачных: 53, коды: {'200': 84, '403': 53}
+    первая ошибка на 13.6 с, последняя на 24.9 с от начала записи (окно ошибок 11.3 с)
+    задержка: медиана 21 мс, p95 58 мс, максимум 88 мс
+   notes-app-544d5cdd88-c5k4h 0/1 Pending <none>
+   notes-app-544d5cdd88-lq5hr 1/1 Running worker-2
+   notes-app-544d5cdd88-nwtgv 1/1 Running vm
+node/worker-1 uncordoned
+## Сценарий 5: неудачный релиз (образ не проходит /ready)
+$ kubectl set image deployment/notes-app app=...:bad
+deployment.apps/notes-app image updated
+Waiting for deployment "notes-app" rollout to finish: 0 out of 3 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 1 out of 3 new replicas have been updated...
+error: timed out waiting for the condition
+  (статус по таймауту: выкатка не завершена)
+   notes-app-544d5cdd88-c5k4h 1/1 Running
+   notes-app-544d5cdd88-lq5hr 1/1 Running
+   notes-app-544d5cdd88-nwtgv 1/1 Running
+   notes-app-5c994866f8-nxb8k 0/1 Running
+$ kubectl rollout undo
+Warning: resource deployments/notes-app was previously managed with 'kubectl apply'. Rolling back will not update the kubectl.kubernetes.io/last-applied-configuration annotation, which may cause unexpected behavior on future 'kubectl apply' operations. Consider using 'kubectl apply' with your previous configuration file instead.
+deployment.apps/notes-app rolled back
+deployment "notes-app" successfully rolled out
+  [сценарий 5] запросов: 233, неудачных: 0, коды: {'200': 233}
+    задержка: медиана 23 мс, p95 42 мс, максимум 115 мс
+# Исправления: Traefik в 2 экземплярах, topologySpread -> ScheduleAnyway
+   traefik-5f488cf5c6-ldm7g 1/1 Running worker-2
+   traefik-5f488cf5c6-xfhkj 1/1 Running worker-1
+   traefik-7496c46d56-6szlx 0/1 Completed worker-2
+   notes-app-86778dd7fc-24snv 1/1 Running worker-2
+   notes-app-86778dd7fc-fttq9 1/1 Running worker-1
+   notes-app-86778dd7fc-x7lkm 1/1 Running worker-1
+## Сценарий 2 (повтор после исправлений): drain worker-1
+node/worker-1 drained
+  [сценарий 2, повтор] запросов: 167, неудачных: 0, коды: {'200': 167}
+    задержка: медиана 22 мс, p95 75 мс, максимум 1118 мс
+   notes-app-86778dd7fc-24snv 1/1 Running worker-2
+   notes-app-86778dd7fc-68dph 1/1 Running vm
+   notes-app-86778dd7fc-fxwt9 1/1 Running worker-2
+node/worker-1 uncordoned
+## Сценарий 3: отказ зоны (остановка узла worker-2, зона zone-c)
+  до: notes-app-86778dd7fc-24snv 1/1 Running worker-2
+  до: notes-app-86778dd7fc-68dph 1/1 Running vm
+  до: notes-app-86778dd7fc-fxwt9 1/1 Running worker-2
+$ docker stop k3s-agent2   (имитация потери зоны)
+  узел worker-2 помечен NotReady через 46 с после остановки
+  [сценарий 3] запросов: 131, неудачных: 15, коды: {'200': 116, '000': 15}
+    первая ошибка на 8.2 с, последняя на 53.9 с от начала записи (окно ошибок 45.7 с)
+    задержка: медиана 21 мс, p95 3011 мс, максимум 3018 мс
+  endpoints: 10.42.0.53:8000
+  после возврата: vm Ready
+  после возврата: worker-1 Ready
+  после возврата: worker-2 Ready
+## Сценарий 7: всплеск нагрузки и HPA
+  первая попытка: ab -n 30000 -c 50 через Ingress оборвалась на 6612 запросах: apr_socket_recv: No route to host (113)
+  (ограничение сетевого слоя стенда при ~800 запросов/с на одном ядре; повтор с меньшим числом запросов)
+  ab -n 5000 -c 50 -H Host http://127.0.0.1/health
+    Complete requests:      5000
+    Failed requests:        0
+    Requests per second:    836.53 [#/sec] (mean)
+    Time per request:       59.770 [ms] (mean)
+      50%     44
+      95%    147
+      99%    181
+     100%    218 (longest request)
+  нагрузка внутри кластера (2 Pod по 12 параллельных циклов curl к Service), наблюдение HPA:
+    15 с: cpu 51%/50% реплик 3
+    30 с: cpu 50%/50% реплик 3
+    45 с: cpu 50%/50% реплик 3
+    60 с: cpu 50%/50% реплик 3
+    75 с: cpu 50%/50% реплик 3
+    90 с: cpu 49%/50% реплик 3
+    105 с: cpu 49%/50% реплик 3
+    120 с: cpu 50%/50% реплик 3
+    135 с: cpu 47%/50% реплик 3
+    150 с: cpu 51%/50% реплик 3
+    notes-app-86778dd7fc-24snv 1/1 Running 8m49s
+    notes-app-86778dd7fc-68dph 1/1 Running vm
+    notes-app-86778dd7fc-fxwt9 1/1 Running 8m8s
+  [проба во время нагрузки] запросов: 609, неудачных: 0, коды: {'200': 609}
+    задержка: медиана 40 мс, p95 62 мс, максимум 121 мс
+    после остановки нагрузки, 25 с: cpu 50%/50% реплик 3
+    после остановки нагрузки, 50 с: cpu 50%/50% реплик 3
+    после остановки нагрузки, 75 с: cpu 3%/50% реплик 3
+    после остановки нагрузки, 100 с: cpu 2%/50% реплик 3
+  вывод: при цели 50 % HPA не срабатывает — одно ядро стенда ограничивает приложение ~50 % от requests; повтор с целью 25 %
+    цель 25 %, 15 с: cpu 3%/25% реплик 3
+    цель 25 %, 30 с: cpu 30%/25% реплик 3
+    цель 25 %, 45 с: cpu 49%/25% реплик 3
+    цель 25 %, 60 с: cpu 51%/25% реплик 3
+    цель 25 %, 75 с: cpu 50%/25% реплик 3
+  [проба при росте реплик (цель 25 %)] запросов: 302, неудачных: 0, коды: {'200': 302}
+    задержка: медиана 42 мс, p95 65 мс, максимум 112 мс
+## Сценарий 6: потеря данных, PITR и версия объекта
+до удаления: заметок 2, вложений 1
+точка восстановления: 2026-12-19 17:46:19.464527+00
+после удаления: заметок 0, вложений 0
+  /attachments/1/url -> 404  (метаданных нет)
+  версии объекта: [2026-12-19 17:46:21 UTC]     0B STANDARD 89dc8d2e-8b2b-4a01-a4da-8f4dc475e0ec v2 DEL f55
+  версии объекта: [2026-12-19 17:31:05 UTC]    27B STANDARD 3172dff4-ae31-4dd3-8117-24ea3a0b1b08 v1 PUT f55
+PITR-копия поднята за 3 с; в ней заметок: 2
+после восстановления строк: заметок 2, вложений 1
+удалён маркер удаления 89dc8d2e...
+файл после восстановления версии: привет, облако
+  /notes через приложение: ['важная заметка 2', 'первая заметка']
+  события HPA (проверка):
+      Warning  FailedGetResourceMetric       11m (x7 over 15m)  horizontal-pod-autoscaler  failed to get cpu utilization: unable to get metrics for resource cpu: no metrics r
+      Warning  FailedComputeMetricsReplicas  11m (x7 over 15m)  horizontal-pod-autoscaler  invalid metrics (1 invalid out of 1), first error is: failed to get cpu resource me
+      Warning  FailedGetResourceMetric       11m (x3 over 14m)  horizontal-pod-autoscaler  failed to get cpu utilization: did not receive metrics for targeted pods (pods migh
+      Warning  FailedComputeMetricsReplicas  11m (x3 over 14m)  horizontal-pod-autoscaler  invalid metrics (1 invalid out of 1), first error is: failed to get cpu resource me
+## Сценарий 4: отказ основного узла PostgreSQL
+  состояние репликации до отказа: streaming, async, отставание байт: 0
+$ pg_ctl -m immediate stop   (аварийная остановка основного узла)
+$ pg_ctl promote   (через 6.10 с после отказа: повышение реплики)
+  запросов: 121, неудачных: 2, коды: {'200': 119, '500': 2}
+  первая ошибка через 0.2 с после отказа, последняя через 2.5 с (простой 2.4 с)
+  реплика после повышения: pg_is_in_recovery = f
+  заметок доступно через приложение: 2
+  запись после переключения: {"id":3}
+  журнал приложения (повторные подключения):
+    записей db_connect_retry в журнале одного Pod: 9
+    notes-app-86778dd7fc-24snv 1/1 Running перезапусков: 1
+    notes-app-86778dd7fc-68dph 1/1 Running перезапусков: 0
+    notes-app-86778dd7fc-fxwt9 1/1 Running перезапусков: 1

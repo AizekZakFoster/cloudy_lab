@@ -1,0 +1,5 @@
+apiVersion: v2
+name: notes-app
+description: Приложение заметок (лабораторная 7, помощь Helm)
+version: 0.1.0
+appVersion: "2.0"

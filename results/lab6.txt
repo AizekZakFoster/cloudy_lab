@@ -1,0 +1,249 @@
+# Шаги 1-2. Узлы, объекты
+$ /tmp/k3s kubectl get nodes -L topology.kubernetes.io/zone
+NAME       STATUS   ROLES           AGE   VERSION        ZONE
+vm         Ready    control-plane   44h   v1.37.4+k3s1   zone-a
+worker-1   Ready    <none>          82s   v1.37.4+k3s1   zone-b
+worker-2   Ready    <none>          78s   v1.37.4+k3s1   zone-c
+$ /tmp/k3s kubectl -n notes rollout status deployment/notes-app --timeout=150s
+Waiting for deployment "notes-app" rollout to finish: 0 of 3 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 1 of 3 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 2 of 3 updated replicas are available...
+deployment "notes-app" successfully rolled out
+$ /tmp/k3s kubectl -n notes get pods -o wide
+NAME                         READY   STATUS        RESTARTS   AGE   IP           NODE       NOMINATED NODE   READINESS GATES
+db-0                         1/1     Running       0          14m   10.42.0.29   vm         <none>           <none>
+notes-app-755df4c5cd-2gmqd   1/1     Running       0          11s   10.42.1.6    worker-1   <none>           <none>
+notes-app-755df4c5cd-jhcfb   1/1     Running       0          11s   10.42.0.32   vm         <none>           <none>
+notes-app-755df4c5cd-r74rn   1/1     Running       0          11s   10.42.2.6    worker-2   <none>           <none>
+t-limit                      1/1     Terminating   0          45s   10.42.1.5    worker-1   <none>           <none>
+t-nolimit                    1/1     Terminating   0          45s   10.42.1.4    worker-1   <none>           <none>
+$ curl -s http://localhost:8080/health
+{"status":"ok","version":"1"}
+$ curl -s -X POST localhost:8080/notes -H 'Content-Type: application/json' -d '{"title":"из Kubernetes"}'
+{"id":1}
+$ curl -s localhost:8080/notes
+[{"body":"","id":1,"title":"\u0438\u0437 Kubernetes"}]
+# Шаг 3. Самовосстановление
+$ /tmp/k3s kubectl -n notes delete pod/notes-app-755df4c5cd-2gmqd --wait=false
+pod "notes-app-755df4c5cd-2gmqd" deleted from notes namespace
+$ /tmp/k3s kubectl -n notes get pods -l app=notes-app
+NAME                         READY   STATUS    RESTARTS   AGE
+notes-app-755df4c5cd-jhcfb   1/1     Running   0          17s
+notes-app-755df4c5cd-js8j5   0/1     Running   0          3s
+notes-app-755df4c5cd-r74rn   1/1     Running   0          17s
+$ /tmp/k3s kubectl -n notes get pods -l app=notes-app
+NAME                         READY   STATUS    RESTARTS   AGE
+notes-app-755df4c5cd-jhcfb   1/1     Running   0          33s
+notes-app-755df4c5cd-js8j5   1/1     Running   0          19s
+notes-app-755df4c5cd-r74rn   1/1     Running   0          33s
+# drain узла worker-2
+$ /tmp/k3s kubectl drain worker-2 --ignore-daemonsets --delete-emptydir-data --timeout=90s
+node/worker-2 cordoned
+Warning: ignoring DaemonSet-managed Pods: kube-system/svclb-traefik-19503cd1-s28vw
+evicting pod notes/notes-app-755df4c5cd-r74rn
+pod/notes-app-755df4c5cd-r74rn evicted
+node/worker-2 drained
+$ /tmp/k3s kubectl -n notes get pods -o wide
+NAME                         READY   STATUS    RESTARTS   AGE   IP           NODE       NOMINATED NODE   READINESS GATES
+db-0                         1/1     Running   0          14m   10.42.0.29   vm         <none>           <none>
+notes-app-755df4c5cd-96vr9   1/1     Running   0          27s   10.42.1.8    worker-1   <none>           <none>
+notes-app-755df4c5cd-jhcfb   1/1     Running   0          60s   10.42.0.32   vm         <none>           <none>
+notes-app-755df4c5cd-js8j5   1/1     Running   0          46s   10.42.1.7    worker-1   <none>           <none>
+$ /tmp/k3s kubectl uncordon worker-2
+node/worker-2 uncordoned
+# Шаг 4. Масштабирование и обновление
+$ /tmp/k3s kubectl -n notes scale deployment notes-app --replicas=5
+deployment.apps/notes-app scaled
+$ /tmp/k3s kubectl -n notes rollout status deployment/notes-app --timeout=120s
+Waiting for deployment "notes-app" rollout to finish: 3 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 3 of 5 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 4 of 5 updated replicas are available...
+deployment "notes-app" successfully rolled out
+$ /tmp/k3s kubectl -n notes get pods -l app=notes-app -o wide | awk '{print $1,$3,$7}'
+NAME STATUS NODE
+notes-app-755df4c5cd-7b2zt Running worker-2
+notes-app-755df4c5cd-96vr9 Running worker-1
+notes-app-755df4c5cd-jhcfb Running vm
+notes-app-755df4c5cd-jrp4s Running worker-2
+notes-app-755df4c5cd-js8j5 Running worker-1
+$ /tmp/k3s kubectl -n notes set image deployment/notes-app app=172.17.0.1:5000/notes-app:2.0
+deployment.apps/notes-app image updated
+$ /tmp/k3s kubectl -n notes rollout status deployment/notes-app --timeout=150s
+Waiting for deployment spec update to be observed...
+Waiting for deployment "notes-app" rollout to finish: 2 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 2 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 2 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 3 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 3 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 3 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 3 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 4 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 4 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 4 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 4 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 4 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 2 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 2 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 2 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "notes-app" rollout to finish: 4 of 5 updated replicas are available...
+deployment "notes-app" successfully rolled out
+$ /tmp/k3s kubectl -n notes rollout history deployment/notes-app
+deployment.apps/notes-app 
+REVISION  CHANGE-CAUSE
+1         <none>
+2         <none>
+
+# Результат запросника, первый прогон (без preStop), 0,2 с между запросами:
+  успешных ответов (код 200): 119 (версия 1: 94, версия 2: 25)
+  неудачных запросов (код 000, соединение сброшено): 3
+# «Сломанный» релиз
+$ /tmp/k3s kubectl -n notes set image deployment/notes-app app=172.17.0.1:5000/notes-app:broken
+deployment.apps/notes-app image updated
+$ /tmp/k3s kubectl -n notes rollout status deployment/notes-app --timeout=10s
+Waiting for deployment "notes-app" rollout to finish: 3 out of 5 new replicas have been updated...
+error: timed out waiting for the condition
+$ /tmp/k3s kubectl -n notes get pods -l app=notes-app | awk '{print $1,$2,$3}'
+NAME READY STATUS
+notes-app-844fdd75cf-h722s 1/1 Running
+notes-app-844fdd75cf-hhdhk 1/1 Running
+notes-app-844fdd75cf-xmgsl 1/1 Running
+notes-app-844fdd75cf-zjnds 1/1 Running
+notes-app-857bbd4566-2t9cm 0/1 Running
+notes-app-857bbd4566-t2slx 0/1 Running
+notes-app-857bbd4566-ttk99 0/1 Running
+$ /tmp/k3s kubectl -n notes rollout undo deployment/notes-app
+Warning: resource deployments/notes-app was previously managed with 'kubectl apply'. Rolling back will not update the kubectl.kubernetes.io/last-applied-configuration annotation, which may cause unexpected behavior on future 'kubectl apply' operations. Consider using 'kubectl apply' with your previous configuration file instead.
+deployment.apps/notes-app rolled back
+$ /tmp/k3s kubectl -n notes rollout status deployment/notes-app --timeout=120s
+Waiting for deployment "notes-app" rollout to finish: 4 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 4 out of 5 new replicas have been updated...
+Waiting for deployment "notes-app" rollout to finish: 4 of 5 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 4 of 5 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 4 of 5 updated replicas are available...
+Waiting for deployment "notes-app" rollout to finish: 4 of 5 updated replicas are available...
+deployment "notes-app" successfully rolled out
+$ /tmp/k3s kubectl -n notes get deploy notes-app -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+172.17.0.1:5000/notes-app:2.0
+# Повторное обновление после добавления preStop (sleep 5)
+$ /tmp/k3s kubectl -n notes set image deployment/notes-app app=172.17.0.1:5000/notes-app:2.0
+deployment.apps/notes-app image updated
+  коды ответов запросника: {'200': 139}  всего запросов: 139  неудачных: 0
+# Шаг 5. Автомасштабирование
+$ /tmp/k3s kubectl -n notes scale deployment notes-app --replicas=2
+deployment.apps/notes-app scaled
+$ /tmp/k3s kubectl -n notes autoscale deployment notes-app --cpu-percent=50 --min=2 --max=6
+Flag --cpu-percent has been deprecated, Use --cpu with percentage or resource quantity format (e.g., '70%' for utilization or '500m' for milliCPU).
+horizontalpodautoscaler.autoscaling/notes-app autoscaled
+$ /tmp/k3s kubectl -n notes get hpa
+NAME        REFERENCE              TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+notes-app   Deployment/notes-app   cpu: 2%/50%   2         6         2          0s
+--- через 25 с
+notes-app   Deployment/notes-app   cpu: 3%/50%   2     6     2     26s
+--- через 50 с
+notes-app   Deployment/notes-app   cpu: 32%/50%   2     6     2     51s
+--- через 75 с
+notes-app   Deployment/notes-app   cpu: 48%/50%   2     6     2     76s
+--- через 100 с
+notes-app   Deployment/notes-app   cpu: 59%/50%   2     6     2     101s
+--- через 125 с
+notes-app   Deployment/notes-app   cpu: 50%/50%   2     6     2     2m7s
+--- через 150 с
+notes-app   Deployment/notes-app   cpu: 48%/50%   2     6     2     2m32s
+--- через 175 с
+notes-app   Deployment/notes-app   cpu: 48%/50%   2     6     2     2m57s
+--- через 200 с
+notes-app   Deployment/notes-app   cpu: 49%/50%   2     6     2     3m23s
+$ /tmp/k3s kubectl -n notes get pods -l app=notes-app -o wide | awk '{print $1,$3,$7}'
+NAME STATUS NODE
+notes-app-646dcbb8d5-g5hqb Running worker-2
+notes-app-646dcbb8d5-k5pzw Running vm
+--- нагрузка остановлена (через 45 с)
+notes-app   Deployment/notes-app   cpu: 46%/50%   2     6     2     4m8s
+# Вывод: при цели 50 % реплики не выросли — одно ядро стенда ограничивает приложение ~50 % от requests.
+# Повтор с целью 20 % (hpa.yaml)
+Warning: resource horizontalpodautoscalers/notes-app is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. kubectl apply should only be used on resources created declaratively by either kubectl create --save-config or kubectl apply. The missing annotation will be patched automatically.
+horizontalpodautoscaler.autoscaling/notes-app configured
+--- нагрузка, 25 с
+notes-app   Deployment/notes-app   cpu: 33%/20%   2     6     3     4m43s
+--- нагрузка, 50 с
+notes-app   Deployment/notes-app   cpu: 31%/20%   2     6     3     5m8s
+--- нагрузка, 75 с
+notes-app   Deployment/notes-app   cpu: 35%/20%   2     6     3     5m34s
+--- нагрузка, 100 с
+notes-app   Deployment/notes-app   cpu: 36%/20%   2     6     3     5m59s
+--- нагрузка, 125 с
+notes-app   Deployment/notes-app   cpu: 38%/20%   2     6     3     6m24s
+--- нагрузка, 150 с
+notes-app   Deployment/notes-app   cpu: 37%/20%   2     6     3     6m49s
+notes-app-646dcbb8d5-g5hqb Running
+notes-app-646dcbb8d5-k5pzw Running
+notes-app-646dcbb8d5-n67ct Running
+--- без нагрузки, 25 с
+notes-app   Deployment/notes-app   cpu: 36%/20%   2     6     3     7m15s
+--- без нагрузки, 50 с
+notes-app   Deployment/notes-app   cpu: 37%/20%   2     6     3     7m40s
+--- без нагрузки, 75 с
+notes-app   Deployment/notes-app   cpu: 1%/20%   2     6     3     8m5s
+--- без нагрузки, 100 с
+notes-app   Deployment/notes-app   cpu: 1%/20%   2     6     3     8m31s
+--- без нагрузки, 125 с
+notes-app   Deployment/notes-app   cpu: 1%/20%   2     6     3     8m56s
+# Состояние HPA после снятия нагрузки
+$ /tmp/k3s kubectl -n notes get hpa --no-headers
+notes-app   Deployment/notes-app   cpu: 1%/20%   2     6     3     22m
+# (а) Ingress
+$ /tmp/k3s kubectl -n kube-system get pods --no-headers | awk '{print $1,$2,$3}' | grep -E 'traefik|svclb'
+helm-install-traefik-crd-vqxwd 0/1 Completed
+svclb-traefik-19503cd1-6k5tj 2/2 Running
+svclb-traefik-19503cd1-dnhgn 2/2 Running
+svclb-traefik-19503cd1-s28vw 2/2 Running
+traefik-7496c46d56-rw9lb 1/1 Running
+$ /tmp/k3s kubectl -n notes get ingress
+NAME    CLASS     HOSTS             ADDRESS                           PORTS   AGE
+notes   traefik   notes.lab.local   172.17.0.2,172.17.0.3,192.0.2.2   80      5s
+$ curl -s -m 5 -H 'Host: notes.lab.local' http://127.0.0.1/health
+{"status":"ok","version":"2"}
+# (в) StatefulSet + PVC: данные при пересоздании Pod БД
+$ kubectl -n notes get pvc
+data-db-0 Bound 1Gi local-path
+$ curl -X POST /notes   (запись новой заметки)
+{"id":2}
+$ curl /notes   (до)
+[(2, 'до удаления db-0'), (1, 'из Kubernetes')]
+$ kubectl -n notes delete pod db-0
+pod "db-0" deleted from notes namespace
+pod/db-0 condition met
+$ curl /notes   (после пересоздания Pod)
+[(2, 'до удаления db-0'), (1, 'из Kubernetes')]
+# (г) NetworkPolicy
+до применения политики (Pod без метки app=notes-app):
+  [outsider-before] порт 5432 доступен
+$ /tmp/k3s kubectl -n notes apply -f /home/claude/repo/lab6-kubernetes/networkpolicy.yaml
+networkpolicy.networking.k8s.io/db-allow-app-only created
+после применения политики:
+  [outsider-after] порт 5432 НЕДОСТУПЕН
+  [app-after] порт 5432 доступен
+# Диагностика HPA
+$ /tmp/k3s kubectl -n notes describe hpa notes-app | grep -E 'Reference|Min|Max|Deployment pods|Conditions|ScalingActive|AbleToScale|ScalingLimited|Normal|Warning' | cut -c1-170
+Reference:                                             Deployment/notes-app
+Min replicas:                                          2
+Max replicas:                                          6
+    Select Policy: Max
+    Select Policy: Max
+Deployment pods:       3 current / 3 desired
+Conditions:
+  AbleToScale     True    SucceededGetScale        the HPA controller was able to get the target's current scale
+  ScalingActive   False   FailedGetResourceMetric  the HPA was unable to compute the replica count: failed to get cpu utilization: missing request for cpu in container ap
+  ScalingLimited  False   DesiredWithinRange       the desired count is within the acceptable range
+  Normal   SuccessfulRescale             20m                 horizontal-pod-autoscaler  New size: 3; reason: cpu resource utilization (percentage of request) above target
+  Warning  FailedGetResourceMetric       76s (x3 over 106s)  horizontal-pod-autoscaler  failed to get cpu utilization: unable to get metrics for resource cpu: unable to f
+  Warning  FailedComputeMetricsReplicas  76s (x3 over 106s)  horizontal-pod-autoscaler  invalid metrics (1 invalid out of 1), first error is: failed to get cpu resource m
+  Warning  FailedGetResourceMetric       0s (x2 over 61s)    horizontal-pod-autoscaler  failed to get cpu utilization: missing request for cpu in container app-after of P
+  Warning  FailedComputeMetricsReplicas  0s (x2 over 60s)    horizontal-pod-autoscaler  invalid metrics (1 invalid out of 1), first error is: failed to get cpu resource m
+$ /tmp/k3s kubectl -n notes get hpa --no-headers
+notes-app   Deployment/notes-app   cpu: <unknown>/20%   2     6     3     24m

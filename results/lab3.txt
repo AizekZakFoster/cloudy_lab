@@ -1,0 +1,109 @@
+## Шаг 1
+You are connected to database "notes" as user "app" on host "localhost" (address "127.0.0.1") at port "5432".
+SSL connection (protocol: TLSv1.3, cipher: TLS_AES_256_GCM_SHA384, compression: off)
+CREATE TABLE
+CREATE TABLE
+CREATE INDEX
+INSERT 0 1
+INSERT 0 1
+INSERT 0 2
+ id |     title      |  tags  
+----+----------------+--------
+  1 | Первая заметка | {тест}
+  2 | Вторая заметка | 
+  3 | Третья заметка | 
+(3 rows)
+
+## Шаг 2
+$ python3 db.py
+add: 4
+update: True
+get: Обновлено
+list: ['Из Python', 'Вторая заметка', 'Третья заметка', 'Первая заметка']
+delete: True -> get: None
+$ python3 injection.py
+запрос: SELECT title FROM notes WHERE title = '' OR '1'='1'
+уязвимый вариант вернул строк: 3
+параметризованный вернул строк: 0
+## Шаг 3
+INSERT 0 200000
+ANALYZE
+-- без индекса
+                                              QUERY PLAN                                              
+------------------------------------------------------------------------------------------------------
+ Seq Scan on notes  (cost=0.00..4969.04 rows=1 width=102) (actual time=10.049..13.185 rows=1 loops=1)
+   Filter: ((title)::text = 'Заметка 150000'::text)
+   Rows Removed by Filter: 200002
+ Planning Time: 0.340 ms
+ Execution Time: 13.214 ms
+(5 rows)
+
+CREATE INDEX
+-- с индексом
+                                                       QUERY PLAN                                                        
+-------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_notes_title on notes  (cost=0.42..8.44 rows=1 width=102) (actual time=0.128..0.130 rows=1 loops=1)
+   Index Cond: ((title)::text = 'Заметка 150000'::text)
+ Planning Time: 0.689 ms
+ Execution Time: 0.173 ms
+(4 rows)
+
+## Шаг 4 (PITR)
+$ PSQL -c 'SELECT count(*) FROM notes'
+ count  
+--------
+ 200003
+(1 row)
+
+точка восстановления: 2026-12-17 20:39:44.420919+00
+$ PSQL -c 'DELETE FROM notes WHERE id > 100' -c 'SELECT count(*) FROM notes'
+DELETE 199904
+ count 
+-------
+    99
+(1 row)
+
+восстановленный (новый) кластер, порт 5434:
+ count  
+--------
+ 200003
+(1 row)
+
+исходный кластер:
+ count 
+-------
+    99
+(1 row)
+
+## Шаг 5 (pgbench)
+done in 1.13 s (drop tables 0.04 s, create tables 0.00 s, client-side generate 0.68 s, vacuum 0.10 s, primary keys 0.31 s).
+$ /usr/lib/postgresql/16/bin/pgbench -c 10 -j 2 -T 60 -h localhost -U app notes | grep -E 'clients|latency average|tps|processed'
+starting vacuum...end.
+number of clients: 10
+number of transactions actually processed: 107015
+latency average = 5.601 ms
+tps = 1785.429467 (without initial connection time)
+$ /usr/lib/postgresql/16/bin/pgbench -c 50 -j 2 -T 60 -h localhost -U app notes | grep -E 'clients|latency average|tps|processed'
+starting vacuum...end.
+number of clients: 50
+number of transactions actually processed: 94478
+latency average = 31.592 ms
+tps = 1582.663345 (without initial connection time)
+## (а) реплика
+$ python3 replica_lag.py
+200 измерений: медиана 0.22 мс, p95 0.44 мс, макс 1.56 мс
+## (в) только чтение
+CREATE ROLE
+GRANT
+$ psql 'host=localhost dbname=notes user=reader' -c 'SELECT count(*) FROM users' -c "INSERT INTO users(name,email) VALUES ('x','x@x')"
+ count 
+-------
+     1
+(1 row)
+
+ERROR:  permission denied for table users
+## (б) failover
+остановка основного узла
+повышение реплики (pg_ctl promote), через 5 с после отказа
+соединение потеряно
+восстановлено: простой 5.8 с, неудачных попыток 4

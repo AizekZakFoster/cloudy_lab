@@ -1,0 +1,19 @@
+# (а) LVM из двух дисков
+$ pvcreate /dev/loop0 /dev/loop1
+  Physical volume "/dev/loop0" successfully created.
+  Physical volume "/dev/loop1" successfully created.
+$ vgcreate labvg /dev/loop0 /dev/loop1
+  Volume group "labvg" successfully created
+$ lvcreate -L 250M -n data labvg --zero n -Zn
+  Option -Z/--zero may not be repeated.
+  Error during parsing of command line.
+$ vgchange -ay labvg; vgmknodes; mkfs.ext4 -q /dev/labvg/data && mount /dev/labvg/data /data && df -h /data
+  0 logical volume(s) in volume group "labvg" now active
+  /dev/mapper/control: open failed: No such device
+  Failure to communicate with kernel device-mapper driver.
+  Check that device-mapper is available in the kernel.
+  Incompatible libdevmapper 1.02.185 (2022-05-18) and kernel driver (unknown version).
+The file /dev/labvg/data does not exist and no size was specified.
+$ umount /data; lvextend -l +100%FREE /dev/labvg/data && e2fsck -fp /dev/labvg/data && resize2fs /dev/labvg/data && mount /dev/labvg/data /data && df -h /data && lvs
+umount: /data: not mounted.
+  Logical volume data not found in volume group labvg.

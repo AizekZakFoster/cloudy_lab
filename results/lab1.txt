@@ -1,0 +1,43 @@
+$ aws s3 cp photo.jpg s3://lab1-ivanov-2026/images/photo.jpg --endpoint-url $S3_ENDPOINT
+upload: ./photo.jpg to s3://lab1-ivanov-2026/images/photo.jpg   
+$ aws s3 sync ./site s3://lab1-ivanov-2026/site/ --endpoint-url $S3_ENDPOINT
+upload: site/index.html to s3://lab1-ivanov-2026/site/index.html
+$ aws s3 ls s3://lab1-ivanov-2026 --recursive --endpoint-url $S3_ENDPOINT
+2026-12-17 20:29:21      18927 images/photo.jpg
+2026-12-17 20:29:21         15 site/index.html
+$ aws s3 ls s3://other-bucket   (чужой бакет)
+
+An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied.
+$ python storage.py
+['images/photo.jpg']
+http://localhost:9000/lab1-ivanov-2026/images/photo.jpg?AWSAccessKeyId=***&Signature=uVw2GZCEJpULDzzILzhFrYOEnjw%3D&Expires=1797539662
+$ python experiments.py
+== 3a. Доступ
+обычная ссылка: 403
+подписанная ссылка (5 с): 200
+та же ссылка через 7 с: 403
+== 4. Версионирование
+  версия bface71e-719b-4b5f-8cd3-570071762cf0 latest = True
+  версия 948b9193-ef49-4c80-8a4c-e9f65b9ab687 latest = False
+после delete_object:
+  версия bface71e-719b-4b5f-8cd3-570071762cf0 latest = False
+  версия 948b9193-ef49-4c80-8a4c-e9f65b9ab687 latest = False
+  маркер удаления ac3b334f-b0d6-4f67-9a77-3aa914ed37a1 latest = True
+маркер удалён, содержимое: version two
+восстановлена первая версия: version one
+== 5. Lifecycle
+[{'Expiration': {'Days': 1}, 'ID': 'tmp-cleanup', 'Filter': {'Prefix': 'tmp/'}, 'Status': 'Enabled'}]
+== Базовые: 10 файлов в docs/
+файлов: 10  суммарный размер, байт: 55000
+download: 1000 байт
+после delete файлов: 9
+== (а) Политика: public/ читается анонимно
+public/hello.txt: 200
+docs/file02.txt: 403
+== (б) Серверное шифрование
+head_object ServerSideEncryption = AES256
+== (в) Multipart, 200 МБ
+обычная: 1.51, 1.19, 1.08 с; среднее 1.26 с
+  ETag: "9dc34f2349e5028333ae9c60cb24c090"
+multipart: 1.33, 1.15, 1.17 с; среднее 1.22 с
+  ETag: "be7556018e4ebad019b296d29d9a1a61-13"
